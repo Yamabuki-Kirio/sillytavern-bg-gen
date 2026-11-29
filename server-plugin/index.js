@@ -1,0 +1,260 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import sanitize from 'sanitize-filename';
+
+export const info = {
+    id: 'bg-gen',
+    name: 'Background Generation',
+    description: 'Generate chat completions in background and auto-save to chat jsonl',
+};
+
+const jobs = new Map();
+const MAX_HISTORY = 20;
+
+function trimHistory() {
+    if (jobs.size <= MAX_HISTORY) return;
+    const finished = [...jobs.entries()]
+        .filter(([, j]) => j.status !== 'running')
+        .sort((a, b) => a[1].createdAt - b[1].createdAt);
+    while (jobs.size > MAX_HISTORY && finished.length > 0) {
+        const [id] = finished.shift();
+        jobs.delete(id);
+    }
+}
+
+function formatSendDate(date = new Date()) {
+    const months = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    const month = months[date.getMonth()];
+    const day = date.getDate();
+    const year = date.getFullYear();
+    let hours = date.getHours();
+    const mins = String(date.getMinutes()).padStart(2, '0');
+    const ampm = hours >= 12 ? 'pm' : 'am';
+    hours = hours % 12 || 12;
+    return `${month} ${day}, ${year} ${hours}:${mins}${ampm}`;
+}
+
+function extractReply(data) {
+    if (!data || typeof data !== 'object') {
+        return { text: '', reasoning: '' };
+    }
+    if (data.error) {
+        const errMsg = typeof data.error === 'string'
+            ? data.error
+            : (data.error.message || JSON.stringify(data.error));
+        throw new Error(errMsg);
+    }
+
+    let text = '';
+    let reasoning = '';
+
+    // OpenAI / OpenAI-compatible format
+    if (Array.isArray(data.choices) && data.choices.length > 0) {
+        const choice = data.choices[0];
+        const msg = choice.message || {};
+        if (typeof msg.content === 'string') {
+            text = msg.content;
+        } else if (Array.isArray(msg.content)) {
+            text = msg.content
+                .filter(p => p && typeof p.text === 'string')
+                .map(p => p.text)
+                .join('');
+        } else if (typeof choice.text === 'string') {
+            text = choice.text;
+        }
+        if (typeof msg.reasoning_content === 'string') {
+            reasoning = msg.reasoning_content;
+        } else if (typeof msg.reasoning === 'string') {
+            reasoning = msg.reasoning;
+        }
+        return { text, reasoning };
+    }
+
+    // Anthropic Claude native format
+    if (Array.isArray(data.content)) {
+        const texts = [];
+        const thoughts = [];
+        for (const block of data.content) {
+            if (!block || typeof block !== 'object') continue;
+            if (block.type === 'thinking' && typeof block.thinking === 'string') {
+                thoughts.push(block.thinking);
+            } else if (typeof block.text === 'string') {
+                texts.push(block.text);
+            }
+        }
+        text = texts.join('');
+        reasoning = thoughts.join('\n');
+        return { text, reasoning };
+    }
+
+    // Google Gemini / MakerSuite format
+    if (Array.isArray(data.candidates) && data.candidates.length > 0) {
+        const parts = data.candidates[0]?.content?.parts;
+        if (Array.isArray(parts)) {
+            const texts = [];
+            const thoughts = [];
+            for (const part of parts) {
+                if (!part || typeof part.text !== 'string') continue;
+                if (part.thought) thoughts.push(part.text);
+                else texts.push(part.text);
+            }
+            text = texts.join('');
+            reasoning = thoughts.join('\n');
+            return { text, reasoning };
+        }
+    }
+
+    // Generic fallback fields
+    if (typeof data.output_text === 'string') text = data.output_text;
+    else if (typeof data.reply === 'string') text = data.reply;
+    else if (typeof data.text === 'string') text = data.text;
+
+    return { text, reasoning };
+}
+
+function resolveSafeChatPath(chatsRoot, avatarDir, chatId) {
+    if (!chatsRoot || !avatarDir || !chatId) {
+        throw new Error('Missing chats directory, avatarDir, or chatId');
+    }
+    const cleanAvatar = String(avatarDir).replace(/\.png$/i, '');
+    const safeAvatar = sanitize(cleanAvatar);
+    if (!safeAvatar || safeAvatar !== cleanAvatar || cleanAvatar.includes('..')) {
+        throw new Error('Invalid avatarDir');
+    }
+
+    const rawChat = String(chatId).replace(/\.jsonl$/i, '');
+    const safeChatBase = sanitize(rawChat);
+    if (!safeChatBase || rawChat.includes('/') || rawChat.includes('\\') || rawChat.includes('..')) {
+        throw new Error('Invalid chatId');
+    }
+
+    const rootResolved = path.resolve(chatsRoot);
+    const targetPath = path.resolve(path.join(rootResolved, safeAvatar, `${safeChatBase}.jsonl`));
+    if (!targetPath.startsWith(rootResolved + path.sep)) {
+        throw new Error('Path escapes chats root');
+    }
+    if (!fs.existsSync(targetPath)) {
+        throw new Error('Target chat file does not exist yet');
+    }
+    return targetPath;
+}
+
+/**
+ * Initialize plugin routes under /api/plugins/bg-gen
+ * @param {import('express').Router} router
+ */
+export async function init(router) {
+    router.post('/submit', async (req, res) => {
+        try {
+            const { generateBody, avatarDir, chatId, characterName } = req.body || {};
+            if (!generateBody || typeof generateBody !== 'object') {
+                return res.status(400).json({ ok: false, error: 'Missing generateBody' });
+            }
+
+            const chatsRoot = req.user?.directories?.chats;
+            const chatFilePath = resolveSafeChatPath(chatsRoot, avatarDir, chatId);
+
+            const jobId = crypto.randomUUID();
+            const job = {
+                jobId,
+                status: 'running',
+                characterName: String(characterName || 'Assistant'),
+                avatarDir: String(avatarDir),
+                chatId: String(chatId),
+                createdAt: Date.now(),
+                finishedAt: null,
+                error: null,
+                length: 0,
+            };
+            jobs.set(jobId, job);
+            trimHistory();
+
+            const upstreamBody = { ...generateBody, stream: false };
+            const forwardHeaders = {
+                'Content-Type': 'application/json',
+            };
+            for (const h of ['authorization', 'cookie', 'x-csrf-token', 'host']) {
+                if (req.headers[h]) forwardHeaders[h] = req.headers[h];
+            }
+
+            const port = req.socket?.localPort || 8000;
+            const upstreamUrl = `http://127.0.0.1:${port}/api/backends/chat-completions/generate`;
+
+            // Fire upstream generation immediately using live auth/CSRF context, do not await before responding
+            const generationPromise = fetch(upstreamUrl, {
+                method: 'POST',
+                headers: forwardHeaders,
+                body: JSON.stringify(upstreamBody),
+                signal: AbortSignal.timeout(300_000),
+            });
+
+            res.json({ ok: true, jobId, status: 'running' });
+
+            (async () => {
+                try {
+                    const upstreamRes = await generationPromise;
+                    const rawText = await upstreamRes.text();
+                    let data;
+                    try {
+                        data = JSON.parse(rawText);
+                    } catch {
+                        throw new Error(`HTTP ${upstreamRes.status}: ${rawText.slice(0, 300)}`);
+                    }
+                    if (!upstreamRes.ok) {
+                        throw new Error(data?.error?.message || `HTTP ${upstreamRes.status}`);
+                    }
+
+                    const { text, reasoning } = extractReply(data);
+                    if (!text || !text.trim()) {
+                        throw new Error('Model returned an empty reply');
+                    }
+
+                    const entry = {
+                        name: job.characterName,
+                        is_user: false,
+                        is_system: false,
+                        send_date: formatSendDate(new Date()),
+                        mes: text,
+                        extra: {
+                            bg_gen: true,
+                            model: upstreamBody.model || '',
+                            ...(reasoning ? { reasoning } : {}),
+                        },
+                    };
+
+                    const buf = fs.readFileSync(chatFilePath);
+                    const prefix = buf.length > 0 && buf[buf.length - 1] !== 0x0a ? '\n' : '';
+                    fs.appendFileSync(chatFilePath, `${prefix}${JSON.stringify(entry)}\n`, 'utf8');
+
+                    job.status = 'done';
+                    job.finishedAt = Date.now();
+                    job.length = text.length;
+                    console.info(`[bg-gen] Job ${jobId} saved (${text.length} chars) -> ${path.basename(chatFilePath)}`);
+                } catch (err) {
+                    job.status = 'error';
+                    job.finishedAt = Date.now();
+                    job.error = err?.message || String(err);
+                    console.error(`[bg-gen] Job ${jobId} failed:`, job.error);
+                }
+            })();
+        } catch (err) {
+            return res.status(400).json({ ok: false, error: err?.message || String(err) });
+        }
+    });
+
+    router.get('/status', (req, res) => {
+        const jobId = req.query?.jobId ? String(req.query.jobId) : null;
+        if (jobId) {
+            const job = jobs.get(jobId) || null;
+            return res.json({ ok: true, job });
+        }
+        const list = [...jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 10);
+        return res.json({ ok: true, jobs: list });
+    });
+
+    console.info('[bg-gen] Background Generation plugin initialized');
+}
