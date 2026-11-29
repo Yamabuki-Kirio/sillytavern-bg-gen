@@ -4,8 +4,8 @@
   "loading_order": 20,
   "requires": [],
   "optional": [],
-  "js": "index.js?v=2.0.0",
+  "js": "index.js?v=2.0.1",
   "author": "Yamabuki-Kirio",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "auto_update": false
 }

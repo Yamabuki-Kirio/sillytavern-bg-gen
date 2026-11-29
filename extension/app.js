@@ -53,6 +53,8 @@
             if (pill.parentElement !== qrContainer) {
                 qrContainer.style.justifyContent = 'center';
                 qrContainer.style.minWidth = '0';
+                qrContainer.style.marginLeft = '4px';
+                qrContainer.style.marginRight = '4px';
                 qrContainer.appendChild(pill);
             }
             return true;
@@ -76,11 +78,12 @@
             pill.style.cssText = [
                 'display:none',
                 'margin:0 auto',
-                'padding:3px 10px',
+                'padding:2px 6px',
                 'max-width:100%',
                 'border-radius:999px',
-                'font-size:12px',
-                'line-height:1.35',
+                'font-size:11px',
+                'line-height:1.3',
+                'letter-spacing:-0.2px',
                 'font-weight:600',
                 'white-space:nowrap',
                 'overflow:hidden',
@@ -159,7 +162,7 @@
         }
     }
 
-    function startRunningTimer(createdAt, label = '✅ 已托管给服务器') {
+    function startRunningTimer(createdAt, label = '✅ 托管') {
         stopElapsedTimer();
         const render = () => {
             const secs = Math.max(0, Math.floor((Date.now() - createdAt) / 1000));
@@ -179,7 +182,7 @@
         stopElapsedTimer();
         genStarted = false;
         awaitingSubmit = true;
-        setPillState('preparing', '⏳ 准备中...', {
+        setPillState('preparing', '⏳ 准备', {
             title: '已收到发送，正在准备上下文与检索记忆',
         });
 
@@ -188,14 +191,14 @@
             if (!genStarted) {
                 awaitingSubmit = false;
                 const pill = document.getElementById('bg_gen_status_pill');
-                if (pill && pill.textContent === '⏳ 准备中...') {
+                if (pill && pill.textContent === '⏳ 准备') {
                     pill.style.display = 'none';
                 }
             }
         }, 2500);
     }
 
-    function pollJob(jobId, expectedChatId, createdAt = Date.now(), label = '✅ 已托管给服务器') {
+    function pollJob(jobId, expectedChatId, createdAt = Date.now(), label = '✅ 托管') {
         if (activePolls.has(jobId)) return;
         startRunningTimer(createdAt, label);
         const startedAt = Date.now();
@@ -223,7 +226,7 @@
 
                 const ctx = getCtx();
                 if (job.status === 'done') {
-                    setPillState('done', `🎉 已保存 (${job.length}字)`, {
+                    setPillState('done', `🎉 已存`, {
                         autoHideMs: 4000,
                         title: `服务器托管回复已生成并保存（${job.length} 字）`,
                     });
@@ -238,7 +241,7 @@
                     }
                 } else if (job.status === 'error') {
                     const errText = job.error || '后台生成失败';
-                    setPillState('error', '❌ 生成失败', {
+                    setPillState('error', '❌ 失败', {
                         title: `后台生成失败：${errText}（点击关闭）`,
                     });
                     if (typeof toastr !== 'undefined') {
@@ -266,7 +269,7 @@
                 ? data.jobs.find(j => j && (j.status === 'running' || j.status === 'queued'))
                 : null;
             if (running && running.jobId) {
-                const label = running.hosted ? '🔄 服务器处理中' : '🔄 后台生成';
+                const label = running.hosted ? '🔄 托管' : '🔄 后台';
                 pollJob(running.jobId, running.chatId, running.createdAt || Date.now(), label);
             }
         } catch {
@@ -310,7 +313,7 @@
         e.stopImmediatePropagation();
 
         dispatching = true;
-        setPillState('preparing', '⏳ 托管提交中...', {
+        setPillState('preparing', '⏳ 提交', {
             title: '正在将消息交给服务器托管',
         });
 
@@ -360,7 +363,7 @@
                     toastr.info('已交给服务器全流程托管，现在即可关闭或切走网页。', '服务器托管', { timeOut: 4000 });
                 }
 
-                pollJob(payload.jobId, chatId, Date.now(), '✅ 已托管给服务器');
+                pollJob(payload.jobId, chatId, Date.now(), '✅ 托管');
                 return;
             }
 
@@ -390,7 +393,7 @@
         const method = String(init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
 
         if (method === 'POST' && awaitingSubmit && pathname.startsWith('/api/vectors/')) {
-            setPillState('vector', '🔍 检索记忆中...', {
+            setPillState('vector', '🔍 记忆', {
                 title: '正在进行向量检索与记忆整理',
             });
             return origFetch(input, init);
@@ -477,7 +480,7 @@
             toastr.info('已提交服务端后台生成，现在可以关闭网页；生成完成后会自动保存。', '后台生成', { timeOut: 4000 });
         }
 
-        pollJob(payload.jobId, chatId, Date.now(), '✅ 后台生成');
+        pollJob(payload.jobId, chatId, Date.now(), '✅ 后台');
         setTimeout(() => {
             try {
                 ctx.showSwipeButtons?.();
@@ -527,7 +530,7 @@
                 lastGenType = 'normal';
                 awaitingSubmit = false;
                 const pill = document.getElementById('bg_gen_status_pill');
-                if (pill && (pill.textContent === '⏳ 准备中...' || pill.textContent === '🔍 检索记忆中...')) {
+                if (pill && (pill.textContent === '⏳ 准备' || pill.textContent === '🔍 记忆')) {
                     pill.style.display = 'none';
                 }
             });
