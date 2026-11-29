@@ -279,6 +279,7 @@ export async function init(router) {
                     job.status = 'done';
                     job.finishedAt = Date.now();
                     job.length = text.length;
+                    job.assistantMessage = entry;
                     console.info(`[bg-gen] Job ${jobId} saved (${text.length} chars) -> ${path.basename(chatFilePath)}`);
                 } catch (err) {
                     job.status = 'error';
@@ -320,9 +321,10 @@ export async function init(router) {
 
         const merged = [...workerJobs, ...jobs.values()]
             .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
-            .slice(0, 15);
+            .slice(0, 15)
+            .map(({ assistantMessage: _omitted, ...rest }) => rest);
         return res.json({ ok: true, workerReady, jobs: merged });
     });
 
-    console.info('[bg-gen] Background Generation plugin v2.0.0 initialized');
+    console.info('[bg-gen] Background Generation plugin v2.1.0 initialized');
 }

@@ -18,10 +18,10 @@ sillytavern-bg-gen/
 ├── server-plugin/                   # 服务端插件 -> <SillyTavern>/plugins/bg-gen/
 │   ├── package.json
 │   └── index.js                     # 提供 /api/plugins/bg-gen/{dispatch,submit,status}
-└── extension/                       # 前端扩展   -> <SillyTavern>/public/scripts/extensions/third-party/bg-gen/
-    ├── manifest.json                # 扩展元数据与热更新版本号（v2.0.0）
-    ├── index.js                     # 防缓存动态加载器
-    └── app.js                       # 点击拦截、乐观展示用户气泡、顶栏实时状态胶囊与轮询续显
+├── extension/                       # 前端扩展   -> <SillyTavern>/public/scripts/extensions/third-party/bg-gen/
+│   ├── manifest.json                # 扩展元数据与热更新版本号（v2.1.0）
+│   ├── index.js                     # 防缓存动态加载器
+│   └── app.js                       # 点击拦截、乐观展示与增量追加、CSS 渲染加速与顶栏胶囊
 ```
 
 ---
@@ -29,17 +29,20 @@ sillytavern-bg-gen/
 ## 核心特性
 
 1. **点击发送即托管（~50ms 返回，即发即关）**
-   - 捕获阶段拦截 `#send_but`，将 `{ avatarDir, chatId, characterName, text }` 发给 `/api/plugins/bg-gen/dispatch`，前端乐观渲染用户气泡后立刻显示 `✅ 已托管给服务器 0s`。
+   - 捕获阶段拦截 `#send_but`，将 `{ avatarDir, chatId, characterName, text }` 发给 `/api/plugins/bg-gen/dispatch`，前端乐观渲染用户气泡后立刻显示 `✅ 托管 0s`。
    - 浏览器端的向量检索延迟、手机锁屏断网完全不再影响生成。
 2. **100% 原生插件生态兼容**
    - 因为由服务器本机的无头浏览器在 `127.0.0.1` 上代发，你安装的全部前端插件（**Vector Storage、记忆增强表格、世界书、ST-Prompt-Template、酒馆助手、GuidedGenerations**）全部原汁原味正常运行。
    - Worker 内部通过 `localStorage.st_bg_gen_enabled = 'false'` 防止递归拦截，并自动拦截画图请求避免重复扣费。
-3. **顶栏内置实时进程状态胶囊**
-   - 自动嵌入输入框顶栏空白处（优先挂载到 `#gg-qr-container`，否则退回 `#send_form` 顶部）：
-     - `⏳ 托管提交中...` / `✅ 已托管给服务器 Xs`
-     - `🔄 服务器处理中 Xs`（中途刷新或重开页面自动恢复接续计时）
-     - `🎉 已保存 (N字)` / `❌ 生成失败`
-4. **防缓存热更新**：`manifest.json` 指向 `index.js?v=<version>`，`index.js` 通过 `no-store` 读取版本后动态 `import(./app.js?v=<version>)`。
+3. **单条增量追加 + 零侵入渲染加速（v2.1 新增）**
+   - **单条增量追加**：生成完成后 `/status` 携带最新 AI 消息体，前端优先通过 `addOneMessage()` 仅追加最新一楼，消除重主题下的整页聊天记录重载闪烁；仅当楼层不一致或切走后回来时才兜底整页重载。
+   - **CSS 屏幕外楼层虚拟化**：默认注入 `#chat .mes:not(:nth-last-child(-n+3)) { content-visibility: auto; contain-intrinsic-size: auto 260px; }`（保留最新 3 楼直出防滚底抖动），在不改动任何主题外观的前提下显著减轻手机与重主题长列表重绘开销（可在扩展设置面板随时开关）。
+4. **顶栏内置实时进程状态胶囊**
+   - 针对手机端窄顶栏优化的紧凑提示，优先挂载至 `#gg-qr-container`（否则退回 `#send_form` 顶部）：
+     - `⏳ 提交` / `⏳ 准备` / `🔍 记忆` / `✅ 托管 Xs`
+     - `🔄 托管 Xs`（中途刷新或重开页面自动恢复接续计时）
+     - `🎉 已存` / `❌ 失败`
+5. **防缓存热更新**：`manifest.json` 指向 `index.js?v=<version>`，`index.js` 通过 `no-store` 读取版本后动态 `import(./app.js?v=<version>)`。
 
 ---
 

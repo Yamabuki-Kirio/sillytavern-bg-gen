@@ -250,11 +250,12 @@ async function runHostedJob(job) {
                     const lastMsg = chatArr.length > 0 ? chatArr[chatArr.length - 1] : null;
                     const assistantAdded = chatArr.length > prevLen && lastMsg && !lastMsg.is_user;
                     const replyLen = assistantAdded ? String(lastMsg.mes || '').length : 0;
+                    const assistantMessage = lastMsg ? JSON.parse(JSON.stringify(lastMsg)) : null;
 
                     if (okStatus && assistantAdded && replyLen > 0) {
-                        resolve({ ok: true, length: replyLen, chatLen: chatArr.length });
+                        resolve({ ok: true, length: replyLen, chatLen: chatArr.length, assistantMessage });
                     } else if (okStatus && !lastErrorToast && lastMsg && !lastMsg.is_user && String(lastMsg.mes || '').length > 0) {
-                        resolve({ ok: true, length: String(lastMsg.mes).length, chatLen: chatArr.length });
+                        resolve({ ok: true, length: String(lastMsg.mes).length, chatLen: chatArr.length, assistantMessage });
                     } else {
                         resolve({
                             ok: false,
@@ -299,6 +300,8 @@ async function runHostedJob(job) {
         job.status = 'done';
         job.finishedAt = Date.now();
         job.length = genOutcome.length || 0;
+        job.chatLen = genOutcome.chatLen || 0;
+        job.assistantMessage = genOutcome.assistantMessage || null;
         console.info(`[bg-worker] Job ${job.jobId} DONE (${job.length} chars) in ${Math.round((job.finishedAt - job.createdAt) / 1000)}s`);
     } catch (err) {
         job.status = 'error';
@@ -377,7 +380,10 @@ const server = http.createServer(async (req, res) => {
             res.end(JSON.stringify({ ok: true, workerReady: browserReady, job: jobs.get(jobId) || null }));
             return;
         }
-        const list = [...jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 15);
+        const list = [...jobs.values()]
+            .sort((a, b) => b.createdAt - a.createdAt)
+            .slice(0, 15)
+            .map(({ assistantMessage: _omitted, ...rest }) => rest);
         res.end(JSON.stringify({ ok: true, workerReady: browserReady, jobs: list }));
         return;
     }
@@ -408,6 +414,8 @@ const server = http.createServer(async (req, res) => {
                 finishedAt: null,
                 error: null,
                 length: 0,
+                chatLen: 0,
+                assistantMessage: null,
             };
             jobs.set(jobId, job);
             trimJobHistory();

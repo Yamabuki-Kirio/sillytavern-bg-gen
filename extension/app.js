@@ -1,5 +1,6 @@
 (() => {
     const STORAGE_KEY = 'st_bg_gen_enabled';
+    const RENDER_ACCEL_KEY = 'st_bg_gen_render_accel';
     const DISPATCH_URL = '/api/plugins/bg-gen/dispatch';
     const SUBMIT_URL = '/api/plugins/bg-gen/submit';
     const STATUS_URL = '/api/plugins/bg-gen/status';
@@ -32,6 +33,41 @@
         } catch {
             // ignore
         }
+    }
+
+    function isRenderAccelEnabled() {
+        try {
+            return localStorage.getItem(RENDER_ACCEL_KEY) !== 'false';
+        } catch {
+            return true;
+        }
+    }
+
+    function setRenderAccelEnabled(val) {
+        try {
+            localStorage.setItem(RENDER_ACCEL_KEY, val ? 'true' : 'false');
+        } catch {
+            // ignore
+        }
+    }
+
+    function applyRenderAccelStyle() {
+        const styleId = 'bg_gen_render_accel_style';
+        const existing = document.getElementById(styleId);
+        if (!isRenderAccelEnabled()) {
+            if (existing) existing.remove();
+            return;
+        }
+        if (existing) return;
+        const style = document.createElement('style');
+        style.id = styleId;
+        style.textContent = [
+            '#chat .mes:not(:nth-last-child(-n+3)) {',
+            '    content-visibility: auto;',
+            '    contain-intrinsic-size: auto 260px;',
+            '}',
+        ].join('\n');
+        (document.head || document.documentElement).appendChild(style);
     }
 
     function getCtx() {
@@ -230,10 +266,29 @@
                         autoHideMs: 4000,
                         title: `服务器托管回复已生成并保存（${job.length} 字）`,
                     });
-                    if (ctx && (!expectedChatId || ctx.getCurrentChatId?.() === expectedChatId) && typeof ctx.reloadCurrentChat === 'function') {
-                        await ctx.reloadCurrentChat();
-                        if (typeof ctx.scrollChatToBottom === 'function') {
-                            ctx.scrollChatToBottom();
+                    if (ctx && (!expectedChatId || ctx.getCurrentChatId?.() === expectedChatId)) {
+                        const canAppendIncremental = Boolean(
+                            job.assistantMessage &&
+                            Array.isArray(ctx.chat) &&
+                            typeof ctx.addOneMessage === 'function' &&
+                            (!job.chatLen || ctx.chat.length === job.chatLen - 1)
+                        );
+                        if (canAppendIncremental) {
+                            ctx.chat.push(job.assistantMessage);
+                            ctx.addOneMessage(job.assistantMessage);
+                            try {
+                                await ctx.eventSource?.emit?.(ctx.event_types?.CHARACTER_MESSAGE_RENDERED, ctx.chat.length - 1);
+                            } catch {
+                                // non-fatal
+                            }
+                            if (typeof ctx.scrollChatToBottom === 'function') {
+                                ctx.scrollChatToBottom();
+                            }
+                        } else if (typeof ctx.reloadCurrentChat === 'function') {
+                            await ctx.reloadCurrentChat();
+                            if (typeof ctx.scrollChatToBottom === 'function') {
+                                ctx.scrollChatToBottom();
+                            }
                         }
                     }
                     if (typeof toastr !== 'undefined') {
@@ -548,13 +603,17 @@
             block.innerHTML = `
                 <div class="inline-drawer">
                     <div class="inline-drawer-toggle inline-drawer-header">
-                        <b>后台生成 (v2.0 服务器托管)</b>
+                        <b>后台生成 (v2.1 服务器托管)</b>
                         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                     </div>
                     <div class="inline-drawer-content">
                         <label class="checkbox_label" for="bg_gen_enabled_toggle">
                             <input id="bg_gen_enabled_toggle" type="checkbox" ${isEnabled() ? 'checked' : ''} />
                             <span>启用服务器全流程托管（发送 0.1 秒后即可关闭网页，本机无头浏览器自动跑向量/表格/生成/保存）</span>
+                        </label>
+                        <label class="checkbox_label" for="bg_gen_render_accel_toggle">
+                            <input id="bg_gen_render_accel_toggle" type="checkbox" ${isRenderAccelEnabled() ? 'checked' : ''} />
+                            <span>启用聊天区渲染加速（屏幕外历史楼层跳过重绘，不改主题外观）</span>
                         </label>
                     </div>
                 </div>
@@ -568,14 +627,24 @@
                     if (!e.target.checked) setPillState(null, '');
                 });
             }
+
+            const accelToggle = document.getElementById('bg_gen_render_accel_toggle');
+            if (accelToggle) {
+                accelToggle.addEventListener('change', (e) => {
+                    setRenderAccelEnabled(Boolean(e.target.checked));
+                    applyRenderAccelStyle();
+                });
+            }
         }
 
+        applyRenderAccelStyle();
         setTimeout(() => {
             ensurePill();
             checkActiveJobsOnLoad();
         }, 1200);
     }
 
+    applyRenderAccelStyle();
     installClickListener();
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => setTimeout(mountSettingsToggle, 400));

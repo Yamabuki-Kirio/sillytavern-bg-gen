@@ -1,11 +1,11 @@
 {
   "display_name": "后台生成 (发完可关网页)",
-  "description": "v2.0：点击发送 0.1 秒交由服务端本机无头浏览器全流程托管（向量检索/记忆表格/生成/保存），防缓存热更新。",
+  "description": "v2.1：0.1 秒服务器托管代发 + 单条增量追加防整页闪刷 + CSS 屏幕外楼层渲染加速。",
   "loading_order": 20,
   "requires": [],
   "optional": [],
-  "js": "index.js?v=2.0.1",
+  "js": "index.js?v=2.1.0",
   "author": "Yamabuki-Kirio",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "auto_update": false
 }
