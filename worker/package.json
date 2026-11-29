@@ -1,0 +1,11 @@
+{
+  "name": "sillytavern-bg-worker",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "main": "worker.js",
+  "dependencies": {
+    "playwright-core": "^1.52.0",
+    "yaml": "^2.7.0"
+  }
+}

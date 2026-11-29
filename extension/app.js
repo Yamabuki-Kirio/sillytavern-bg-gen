@@ -1,5 +1,6 @@
 (() => {
     const STORAGE_KEY = 'st_bg_gen_enabled';
+    const DISPATCH_URL = '/api/plugins/bg-gen/dispatch';
     const SUBMIT_URL = '/api/plugins/bg-gen/submit';
     const STATUS_URL = '/api/plugins/bg-gen/status';
     const GENERATE_PATH = '/api/backends/chat-completions/generate';
@@ -10,6 +11,8 @@
     let lastGenType = 'normal';
     let genStarted = false;
     let awaitingSubmit = false;
+    let bypassOnce = false;
+    let dispatching = false;
     let prepSafetyTimer = null;
     let hidePillTimer = null;
     let elapsedTimer = null;
@@ -156,12 +159,12 @@
         }
     }
 
-    function startRunningTimer(createdAt, prefixEmoji = '✅') {
+    function startRunningTimer(createdAt, label = '✅ 已托管给服务器') {
         stopElapsedTimer();
         const render = () => {
             const secs = Math.max(0, Math.floor((Date.now() - createdAt) / 1000));
-            setPillState('submitted', `${prefixEmoji} 后台生成 ${secs}s`, {
-                title: '已提交服务端后台生成，现在可以切走/关网页（点击隐藏提示）',
+            setPillState('submitted', `${label} ${secs}s`, {
+                title: '已交由服务器后台全流程托管，现在可以切走或关闭网页（点击隐藏提示）',
             });
         };
         render();
@@ -192,12 +195,12 @@
         }, 2500);
     }
 
-    function pollJob(jobId, expectedChatId, createdAt = Date.now(), resume = false) {
+    function pollJob(jobId, expectedChatId, createdAt = Date.now(), label = '✅ 已托管给服务器') {
         if (activePolls.has(jobId)) return;
-        startRunningTimer(createdAt, resume ? '🔄' : '✅');
+        startRunningTimer(createdAt, label);
         const startedAt = Date.now();
         const timer = setInterval(async () => {
-            if (Date.now() - startedAt > 310_000) {
+            if (Date.now() - startedAt > 320_000) {
                 clearInterval(timer);
                 activePolls.delete(jobId);
                 stopElapsedTimer();
@@ -212,7 +215,7 @@
                 if (!res.ok) return;
                 const data = await res.json();
                 const job = data?.job;
-                if (!job || job.status === 'running') return;
+                if (!job || job.status === 'running' || job.status === 'queued') return;
 
                 clearInterval(timer);
                 activePolls.delete(jobId);
@@ -222,7 +225,7 @@
                 if (job.status === 'done') {
                     setPillState('done', `🎉 已保存 (${job.length}字)`, {
                         autoHideMs: 4000,
-                        title: `后台回复已生成并保存（${job.length} 字）`,
+                        title: `服务器托管回复已生成并保存（${job.length} 字）`,
                     });
                     if (ctx && (!expectedChatId || ctx.getCurrentChatId?.() === expectedChatId) && typeof ctx.reloadCurrentChat === 'function') {
                         await ctx.reloadCurrentChat();
@@ -231,7 +234,7 @@
                         }
                     }
                     if (typeof toastr !== 'undefined') {
-                        toastr.success(`后台回复已生成并保存（${job.length} 字）`, '后台生成完成', { timeOut: 4000 });
+                        toastr.success(`服务器已生成并保存回复（${job.length} 字）`, '托管完成', { timeOut: 4000 });
                     }
                 } else if (job.status === 'error') {
                     const errText = job.error || '后台生成失败';
@@ -259,15 +262,121 @@
             });
             if (!res.ok) return;
             const data = await res.json();
-            const running = Array.isArray(data?.jobs) ? data.jobs.find(j => j && j.status === 'running') : null;
+            const running = Array.isArray(data?.jobs)
+                ? data.jobs.find(j => j && (j.status === 'running' || j.status === 'queued'))
+                : null;
             if (running && running.jobId) {
-                pollJob(running.jobId, running.chatId, running.createdAt || Date.now(), true);
+                const label = running.hosted ? '🔄 服务器处理中' : '🔄 后台生成';
+                pollJob(running.jobId, running.chatId, running.createdAt || Date.now(), label);
             }
         } catch {
             // ignore
         }
     }
 
+    function hasPendingAttachment() {
+        const f1 = document.getElementById('file_form_input');
+        const f2 = document.getElementById('embed_file_input');
+        const fileForm = document.getElementById('file_form');
+        return Boolean(
+            f1?.files?.length ||
+            f2?.files?.length ||
+            (fileForm && !fileForm.classList.contains('displayNone'))
+        );
+    }
+
+    async function handleHostedSendClick(e, sendBut) {
+        if (bypassOnce) {
+            bypassOnce = false;
+            return;
+        }
+        if (!isEnabled() || dispatching) return;
+
+        const ctx = getCtx();
+        if (!ctx || ctx.characterId === undefined || ctx.selectedGroup) return;
+
+        const textarea = document.getElementById('send_textarea');
+        if (!textarea) return;
+        const text = String(textarea.value || '');
+        if (!text.trim() || hasPendingAttachment()) return;
+
+        const ch = ctx.characters?.[ctx.characterId];
+        const chatId = ctx.getCurrentChatId?.();
+        const avatarDir = ch?.avatar ? String(ch.avatar).replace(/\.png$/i, '') : '';
+        if (!avatarDir || !chatId) return;
+
+        // Intercept immediately (<1ms) before SillyTavern starts client-side vectorize/prompting
+        e.preventDefault();
+        e.stopImmediatePropagation();
+
+        dispatching = true;
+        setPillState('preparing', '⏳ 托管提交中...', {
+            title: '正在将消息交给服务器托管',
+        });
+
+        try {
+            const headers = typeof ctx.getRequestHeaders === 'function'
+                ? ctx.getRequestHeaders()
+                : { 'Content-Type': 'application/json' };
+
+            const res = await origFetch(DISPATCH_URL, {
+                method: 'POST',
+                headers,
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    avatarDir,
+                    chatId,
+                    characterName: ctx.name2 || ch?.name || 'Assistant',
+                    text,
+                    mode: 'send',
+                }),
+            });
+
+            const payload = await res.json().catch(() => ({}));
+            if (res.ok && payload?.ok && payload?.jobId) {
+                textarea.value = '';
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+
+                // Optimistically show user message in current UI without saving over disk
+                try {
+                    if (Array.isArray(ctx.chat) && typeof ctx.addOneMessage === 'function') {
+                        const userMsg = {
+                            name: ctx.name1 || 'You',
+                            is_user: true,
+                            is_system: false,
+                            send_date: new Date().toISOString(),
+                            mes: text,
+                            extra: {},
+                        };
+                        ctx.chat.push(userMsg);
+                        ctx.addOneMessage(userMsg);
+                        ctx.scrollChatToBottom?.();
+                    }
+                } catch {
+                    // non-fatal; reloadCurrentChat will sync when finished
+                }
+
+                if (typeof toastr !== 'undefined') {
+                    toastr.info('已交给服务器全流程托管，现在即可关闭或切走网页。', '服务器托管', { timeOut: 4000 });
+                }
+
+                pollJob(payload.jobId, chatId, Date.now(), '✅ 已托管给服务器');
+                return;
+            }
+
+            console.warn('[bg-gen] /dispatch unavailable, falling back to v1.3 flow:', payload);
+        } catch (err) {
+            console.warn('[bg-gen] /dispatch failed, falling back to v1.3 flow:', err);
+        } finally {
+            dispatching = false;
+        }
+
+        // Seamless fallback to v1.3 client-side pipeline
+        bypassOnce = true;
+        sendBut.click();
+    }
+
+    // Fallback interception (v1.3) for Regenerate or when hosted worker is unavailable
     const origFetch = window.fetch.bind(window);
     window.fetch = async function wrappedFetch(input, init = {}) {
         const urlStr = typeof input === 'string' ? input : (input instanceof Request ? input.url : String(input || ''));
@@ -280,7 +389,6 @@
 
         const method = String(init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
 
-        // Passive stage indicator while preparing context before submit
         if (method === 'POST' && awaitingSubmit && pathname.startsWith('/api/vectors/')) {
             setPillState('vector', '🔍 检索记忆中...', {
                 title: '正在进行向量检索与记忆整理',
@@ -369,7 +477,7 @@
             toastr.info('已提交服务端后台生成，现在可以关闭网页；生成完成后会自动保存。', '后台生成', { timeOut: 4000 });
         }
 
-        pollJob(payload.jobId, chatId, Date.now(), false);
+        pollJob(payload.jobId, chatId, Date.now(), '✅ 后台生成');
         setTimeout(() => {
             try {
                 ctx.showSwipeButtons?.();
@@ -384,8 +492,9 @@
     function installClickListener() {
         document.addEventListener('click', (e) => {
             const target = e.target;
-            if (target instanceof Element && target.closest('#send_but')) {
-                showPreparingFeedback();
+            const sendBut = target instanceof Element ? target.closest('#send_but') : null;
+            if (sendBut) {
+                handleHostedSendClick(e, sendBut);
             }
         }, true);
     }
@@ -406,9 +515,7 @@
                 if (isEnabled() && !['quiet', 'impersonate', 'swipe', 'continue'].includes(lastGenType)) {
                     if (ctx.characterId !== undefined && !ctx.selectedGroup) {
                         awaitingSubmit = true;
-                        setPillState('preparing', '⏳ 准备中...', {
-                            title: '已收到发送，正在准备上下文与检索记忆',
-                        });
+                        showPreparingFeedback();
                     }
                 }
             });
@@ -438,13 +545,13 @@
             block.innerHTML = `
                 <div class="inline-drawer">
                     <div class="inline-drawer-toggle inline-drawer-header">
-                        <b>后台生成 (发完可关网页)</b>
+                        <b>后台生成 (v2.0 服务器托管)</b>
                         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                     </div>
                     <div class="inline-drawer-content">
                         <label class="checkbox_label" for="bg_gen_enabled_toggle">
                             <input id="bg_gen_enabled_toggle" type="checkbox" ${isEnabled() ? 'checked' : ''} />
-                            <span>启用服务端后台生成（发送后可直接关闭网页，自动保存到聊天记录）</span>
+                            <span>启用服务器全流程托管（发送 0.1 秒后即可关闭网页，本机无头浏览器自动跑向量/表格/生成/保存）</span>
                         </label>
                     </div>
                 </div>
@@ -460,7 +567,6 @@
             }
         }
 
-        // Re-anchor once GuidedGenerations finishes building #gg-qr-container, and check running jobs
         setTimeout(() => {
             ensurePill();
             checkActiveJobsOnLoad();

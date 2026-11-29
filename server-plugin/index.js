@@ -6,9 +6,10 @@ import sanitize from 'sanitize-filename';
 export const info = {
     id: 'bg-gen',
     name: 'Background Generation',
-    description: 'Generate chat completions in background and auto-save to chat jsonl',
+    description: 'v2: 0.1s hosted browser dispatch + fallback server-side chat completion persistence',
 };
 
+const WORKER_URL = (process.env.BG_WORKER_URL || 'http://host.docker.internal:8124').replace(/\/+$/, '');
 const jobs = new Map();
 const MAX_HISTORY = 20;
 
@@ -52,7 +53,6 @@ function extractReply(data) {
     let text = '';
     let reasoning = '';
 
-    // OpenAI / OpenAI-compatible format
     if (Array.isArray(data.choices) && data.choices.length > 0) {
         const choice = data.choices[0];
         const msg = choice.message || {};
@@ -74,7 +74,6 @@ function extractReply(data) {
         return { text, reasoning };
     }
 
-    // Anthropic Claude native format
     if (Array.isArray(data.content)) {
         const texts = [];
         const thoughts = [];
@@ -91,7 +90,6 @@ function extractReply(data) {
         return { text, reasoning };
     }
 
-    // Google Gemini / MakerSuite format
     if (Array.isArray(data.candidates) && data.candidates.length > 0) {
         const parts = data.candidates[0]?.content?.parts;
         if (Array.isArray(parts)) {
@@ -108,7 +106,6 @@ function extractReply(data) {
         }
     }
 
-    // Generic fallback fields
     if (typeof data.output_text === 'string') text = data.output_text;
     else if (typeof data.reply === 'string') text = data.reply;
     else if (typeof data.text === 'string') text = data.text;
@@ -143,11 +140,60 @@ function resolveSafeChatPath(chatsRoot, avatarDir, chatId) {
     return targetPath;
 }
 
+async function fetchWorkerJson(pathname, init = {}) {
+    const res = await fetch(`${WORKER_URL}${pathname}`, {
+        ...init,
+        signal: AbortSignal.timeout(4000),
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data };
+}
+
 /**
  * Initialize plugin routes under /api/plugins/bg-gen
  * @param {import('express').Router} router
  */
 export async function init(router) {
+    // v2: 0.1s hosted browser dispatch (raw text + character + chatId)
+    router.post('/dispatch', async (req, res) => {
+        try {
+            const { avatarDir, chatId, characterName, text, mode } = req.body || {};
+            const jobMode = mode === 'regenerate' ? 'regenerate' : 'send';
+            if (jobMode === 'send' && (typeof text !== 'string' || !text.trim())) {
+                return res.status(400).json({ ok: false, error: 'Missing text' });
+            }
+
+            const chatsRoot = req.user?.directories?.chats;
+            resolveSafeChatPath(chatsRoot, avatarDir, chatId);
+
+            const jobId = crypto.randomUUID();
+            const workerRes = await fetchWorkerJson('/dispatch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    jobId,
+                    avatarDir: String(avatarDir).replace(/\.png$/i, ''),
+                    chatId: String(chatId).replace(/\.jsonl$/i, ''),
+                    characterName: String(characterName || 'Assistant'),
+                    text: jobMode === 'send' ? text : '',
+                    mode: jobMode,
+                }),
+            });
+
+            if (!workerRes.ok || !workerRes.data?.ok) {
+                return res.status(502).json({
+                    ok: false,
+                    error: workerRes.data?.error || `Worker rejected dispatch (HTTP ${workerRes.status})`,
+                });
+            }
+
+            return res.json(workerRes.data);
+        } catch (err) {
+            return res.status(400).json({ ok: false, error: err?.message || String(err) });
+        }
+    });
+
+    // v1.3 fallback: already-assembled prompt submission
     router.post('/submit', async (req, res) => {
         try {
             const { generateBody, avatarDir, chatId, characterName } = req.body || {};
@@ -165,6 +211,7 @@ export async function init(router) {
                 characterName: String(characterName || 'Assistant'),
                 avatarDir: String(avatarDir),
                 chatId: String(chatId),
+                hosted: false,
                 createdAt: Date.now(),
                 finishedAt: null,
                 error: null,
@@ -184,7 +231,6 @@ export async function init(router) {
             const port = req.socket?.localPort || 8000;
             const upstreamUrl = `http://127.0.0.1:${port}/api/backends/chat-completions/generate`;
 
-            // Fire upstream generation immediately using live auth/CSRF context, do not await before responding
             const generationPromise = fetch(upstreamUrl, {
                 method: 'POST',
                 headers: forwardHeaders,
@@ -192,7 +238,7 @@ export async function init(router) {
                 signal: AbortSignal.timeout(300_000),
             });
 
-            res.json({ ok: true, jobId, status: 'running' });
+            res.json({ ok: true, jobId, status: 'running', hosted: false });
 
             (async () => {
                 try {
@@ -246,15 +292,37 @@ export async function init(router) {
         }
     });
 
-    router.get('/status', (req, res) => {
+    router.get('/status', async (req, res) => {
         const jobId = req.query?.jobId ? String(req.query.jobId) : null;
-        if (jobId) {
-            const job = jobs.get(jobId) || null;
-            return res.json({ ok: true, job });
+        let workerReady = false;
+        let workerJobs = [];
+        let workerJob = null;
+
+        try {
+            const q = jobId ? `?jobId=${encodeURIComponent(jobId)}` : '';
+            const wr = await fetchWorkerJson(`/status${q}`, { method: 'GET' });
+            if (wr.ok && wr.data?.ok) {
+                workerReady = Boolean(wr.data.workerReady);
+                if (jobId) {
+                    workerJob = wr.data.job || null;
+                } else if (Array.isArray(wr.data.jobs)) {
+                    workerJobs = wr.data.jobs;
+                }
+            }
+        } catch {
+            workerReady = false;
         }
-        const list = [...jobs.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, 10);
-        return res.json({ ok: true, jobs: list });
+
+        if (jobId) {
+            const job = workerJob || jobs.get(jobId) || null;
+            return res.json({ ok: true, workerReady, job });
+        }
+
+        const merged = [...workerJobs, ...jobs.values()]
+            .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+            .slice(0, 15);
+        return res.json({ ok: true, workerReady, jobs: merged });
     });
 
-    console.info('[bg-gen] Background Generation plugin initialized');
+    console.info('[bg-gen] Background Generation plugin v2.0.0 initialized');
 }
