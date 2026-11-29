@@ -454,7 +454,7 @@
             return origFetch(input, init);
         }
 
-        if (method !== 'POST' || pathname !== GENERATE_PATH || !isEnabled()) {
+        if (method !== 'POST' || pathname !== GENERATE_PATH || !isEnabled() || !awaitingSubmit) {
             return origFetch(input, init);
         }
 
