@@ -239,7 +239,7 @@
         startRunningTimer(createdAt, label);
         const startedAt = Date.now();
         const timer = setInterval(async () => {
-            if (Date.now() - startedAt > 320_000) {
+            if (Date.now() - startedAt > 620_000) {
                 clearInterval(timer);
                 activePolls.delete(jobId);
                 stopElapsedTimer();

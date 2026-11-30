@@ -235,7 +235,7 @@ export async function init(router) {
                 method: 'POST',
                 headers: forwardHeaders,
                 body: JSON.stringify(upstreamBody),
-                signal: AbortSignal.timeout(300_000),
+                signal: AbortSignal.timeout(600_000),
             });
 
             res.json({ ok: true, jobId, status: 'running', hosted: false });

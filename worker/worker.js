@@ -276,8 +276,8 @@ async function runHostedJob(job) {
                 ctx.eventSource.on(ctx.event_types.GENERATION_STOPPED, onStopped);
 
                 const timer = setTimeout(() => {
-                    finish(false, 'Hosted generation timed out after 300s');
-                }, 300_000);
+                    finish(false, 'Hosted generation timed out after 600s');
+                }, 600_000);
 
                 try {
                     if (mode === 'regenerate') {
