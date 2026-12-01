@@ -179,10 +179,14 @@ async function ensureReadyPage(forceReload = false) {
             await page.waitForFunction(() => {
                 if (typeof SillyTavern === 'undefined' || typeof SillyTavern.getContext !== 'function') return false;
                 const ctx = SillyTavern.getContext();
-                return Array.isArray(ctx.characters) && Boolean(document.getElementById('send_textarea'));
-            }, null, { timeout: 60_000 });
+                if (!Array.isArray(ctx.characters) || ctx.characters.length === 0) return false;
+                if (!document.getElementById('send_textarea') || !document.getElementById('send_but')) return false;
+                const preloader = document.getElementById('preloader');
+                if (preloader && getComputedStyle(preloader).display !== 'none') return false;
+                return true;
+            }, null, { timeout: 90_000 });
 
-            await page.waitForTimeout(2000);
+            await page.waitForTimeout(1500);
             browserReady = true;
             lastPageLoadedAt = Date.now();
             console.info('[bg-worker] Headless SillyTavern tab ready');
