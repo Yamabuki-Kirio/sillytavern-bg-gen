@@ -86,11 +86,17 @@
     function mountPillIntoSlot(pill) {
         const qrContainer = document.getElementById('gg-qr-container');
         if (qrContainer) {
+            qrContainer.style.setProperty('display', 'flex', 'important');
+            qrContainer.style.setProperty('flex', '1 1 auto', 'important');
+            qrContainer.style.setProperty('width', 'auto', 'important');
+            qrContainer.style.setProperty('max-width', 'none', 'important');
+            qrContainer.style.setProperty('justify-content', 'center', 'important');
+            qrContainer.style.setProperty('align-items', 'center', 'important');
+            qrContainer.style.setProperty('min-width', '0', 'important');
+            qrContainer.style.setProperty('margin-left', '4px', 'important');
+            qrContainer.style.setProperty('margin-right', '4px', 'important');
+            qrContainer.style.setProperty('overflow', 'visible', 'important');
             if (pill.parentElement !== qrContainer) {
-                qrContainer.style.justifyContent = 'center';
-                qrContainer.style.minWidth = '0';
-                qrContainer.style.marginLeft = '4px';
-                qrContainer.style.marginRight = '4px';
                 qrContainer.appendChild(pill);
             }
             return true;
@@ -114,12 +120,12 @@
             pill.style.cssText = [
                 'display:none',
                 'margin:0 auto',
-                'padding:2px 6px',
+                'padding:2px 8px',
+                'width:auto',
                 'max-width:100%',
                 'border-radius:999px',
                 'font-size:11px',
-                'line-height:1.3',
-                'letter-spacing:-0.2px',
+                'line-height:1.35',
                 'font-weight:600',
                 'white-space:nowrap',
                 'overflow:hidden',
@@ -127,8 +133,7 @@
                 'cursor:pointer',
                 'user-select:none',
                 'box-sizing:border-box',
-                'flex-shrink:1',
-                'min-width:0',
+                'flex:0 0 auto',
             ].join(';');
             pill.addEventListener('click', () => {
                 stopElapsedTimer();
