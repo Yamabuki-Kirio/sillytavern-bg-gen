@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import YAML from 'yaml';
@@ -8,6 +9,7 @@ const PORT = Number(process.env.BG_WORKER_PORT || 8124);
 const BIND_HOST = process.env.BG_WORKER_HOST || '0.0.0.0';
 const ST_URL = (process.env.ST_URL || 'http://127.0.0.1:8123').replace(/\/+$/, '');
 const ST_CONFIG_PATH = process.env.ST_CONFIG_PATH || '/opt/sillytavern/config/config.yaml';
+const ST_DATA_DIR = process.env.ST_DATA_DIR || '/opt/sillytavern/data/default-user';
 const CHROME_PATH = process.env.CHROME_PATH || '/usr/bin/google-chrome';
 
 const jobs = new Map();
@@ -19,6 +21,37 @@ let context = null;
 let page = null;
 let browserReady = false;
 let initPromise = null;
+let lastPageLoadedAt = 0;
+
+function getLatestConfigMtime() {
+    let maxMtime = 0;
+    const checkFile = (p) => {
+        try {
+            const st = fs.statSync(p);
+            if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
+        } catch {
+            // ignore missing
+        }
+    };
+    const checkDir = (dir) => {
+        try {
+            const st = fs.statSync(dir);
+            if (st.mtimeMs > maxMtime) maxMtime = st.mtimeMs;
+            for (const name of fs.readdirSync(dir)) {
+                checkFile(path.join(dir, name));
+            }
+        } catch {
+            // ignore missing
+        }
+    };
+
+    checkFile(path.join(ST_DATA_DIR, 'settings.json'));
+    checkFile(path.join(ST_DATA_DIR, 'secrets.json'));
+    checkDir(path.join(ST_DATA_DIR, 'OpenAI Settings'));
+    checkDir(path.join(ST_DATA_DIR, 'worlds'));
+    checkDir(path.join(ST_DATA_DIR, 'characters'));
+    return maxMtime;
+}
 
 function isAllowedClient(remoteAddress = '') {
     const addr = String(remoteAddress).replace(/^::ffff:/, '');
@@ -151,6 +184,7 @@ async function ensureReadyPage(forceReload = false) {
 
             await page.waitForTimeout(2000);
             browserReady = true;
+            lastPageLoadedAt = Date.now();
             console.info('[bg-worker] Headless SillyTavern tab ready');
             return page;
         } finally {
@@ -167,7 +201,12 @@ async function runHostedJob(job) {
     console.info(`[bg-worker] Running job ${job.jobId} -> avatarDir=${job.avatarDir}, chatId=${job.chatId}, mode=${job.mode}`);
 
     try {
-        let p = await ensureReadyPage(false);
+        const latestMtime = getLatestConfigMtime();
+        const needReload = lastPageLoadedAt > 0 && latestMtime > lastPageLoadedAt;
+        if (needReload) {
+            console.info('[bg-worker] Detected config/preset/worldbook update on disk, reloading headless tab...');
+        }
+        let p = await ensureReadyPage(needReload);
 
         const switchRes = await p.evaluate(async ({ avatarDir, chatId }) => {
             const ctx = SillyTavern.getContext();
