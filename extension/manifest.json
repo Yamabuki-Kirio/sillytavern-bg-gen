@@ -1,11 +1,11 @@
 {
   "display_name": "后台生成 (发完可关网页)",
-  "description": "v2.1：0.1 秒服务器托管代发 + 单条增量追加防整页闪刷 + CSS 屏幕外楼层渲染加速。",
+  "description": "v2.3：0.1 秒服务器托管代发 + 增量追加与长文/渲染加速 + 生图自动去重永久存服务器。",
   "loading_order": 20,
   "requires": [],
   "optional": [],
-  "js": "index.js?v=2.2.3",
+  "js": "index.js?v=2.3.0",
   "author": "Yamabuki-Kirio",
-  "version": "2.2.3",
+  "version": "2.3.0",
   "auto_update": false
 }

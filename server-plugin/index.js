@@ -326,5 +326,51 @@ export async function init(router) {
         return res.json({ ok: true, workerReady, jobs: merged });
     });
 
-    console.info('[bg-gen] Background Generation plugin v2.1.0 initialized');
+    router.post('/save-image', (req, res) => {
+        try {
+            const { dataUrl, prompt, characterName, chatId } = req.body || {};
+            const match = /^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(dataUrl || ''));
+            if (!match) {
+                return res.status(400).json({ ok: false, error: 'Invalid image dataUrl' });
+            }
+
+            const rawExt = match[1].toLowerCase();
+            const ext = rawExt === 'jpeg' ? 'jpg' : rawExt;
+            const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+            if (!buf.length || buf.length > 25 * 1024 * 1024) {
+                return res.status(400).json({ ok: false, error: 'Image size out of range' });
+            }
+
+            const hash12 = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 12);
+            const imagesBase = req.user?.directories?.userImages || '/home/node/app/data/default-user/user/images';
+            const targetDir = path.join(path.resolve(imagesBase), 'rbq-draw');
+            fs.mkdirSync(targetDir, { recursive: true });
+
+            const suffix = `_${hash12}.${ext}`;
+            const existing = fs.readdirSync(targetDir).find(name => name.endsWith(suffix));
+            if (existing) {
+                return res.json({ ok: true, deduplicated: true, file: existing });
+            }
+
+            const stamp = new Date().toISOString().replace(/[-:]/g, '').replace('T', '_').slice(0, 15);
+            const file = `${stamp}${suffix}`;
+            fs.writeFileSync(path.join(targetDir, file), buf);
+
+            const meta = {
+                file,
+                savedAt: new Date().toISOString(),
+                characterName: String(characterName || ''),
+                chatId: String(chatId || ''),
+                prompt: String(prompt || ''),
+                bytes: buf.length,
+            };
+            fs.appendFileSync(path.join(targetDir, 'index.jsonl'), `${JSON.stringify(meta)}\n`, 'utf8');
+
+            return res.json({ ok: true, deduplicated: false, file, bytes: buf.length });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err?.message || String(err) });
+        }
+    });
+
+    console.info('[bg-gen] Background Generation plugin v2.3.0 initialized');
 }

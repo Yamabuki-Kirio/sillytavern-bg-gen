@@ -4,6 +4,7 @@
     const DISPATCH_URL = '/api/plugins/bg-gen/dispatch';
     const SUBMIT_URL = '/api/plugins/bg-gen/submit';
     const STATUS_URL = '/api/plugins/bg-gen/status';
+    const SAVE_IMAGE_URL = '/api/plugins/bg-gen/save-image';
     const GENERATE_PATH = '/api/backends/chat-completions/generate';
 
     if (window.__stBgGenInstalled) return;
@@ -603,6 +604,7 @@
             ctx.eventSource.on(ctx.event_types.CHAT_CHANGED, () => {
                 ensurePill();
                 checkActiveJobsOnLoad();
+                setTimeout(() => installRbqImageAutoSaver(), 800);
             });
         }
 
@@ -614,7 +616,7 @@
             block.innerHTML = `
                 <div class="inline-drawer">
                     <div class="inline-drawer-toggle inline-drawer-header">
-                        <b>后台生成 (v2.1 服务器托管)</b>
+                        <b>后台生成 (v2.3 服务器托管)</b>
                         <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                     </div>
                     <div class="inline-drawer-content">
@@ -649,10 +651,105 @@
         }
 
         applyRenderAccelStyle();
+        installRbqImageAutoSaver();
         setTimeout(() => {
             ensurePill();
             checkActiveJobsOnLoad();
         }, 1200);
+    }
+
+    const savedImgKeys = new Set();
+    const inFlightImgKeys = new Set();
+
+    function readBlobAsDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(reader.error || new Error('FileReader failed'));
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    async function saveImgElement(img) {
+        if (!(img instanceof HTMLImageElement)) return;
+        const wrap = img.closest('.st-scene-trigger-inline-wrap, .st-scene-trigger-inline-image-link');
+        if (!wrap) return;
+
+        const src = String(img.currentSrc || img.getAttribute('src') || img.src || '');
+        if (!src || (!src.startsWith('blob:') && !src.startsWith('data:image/'))) return;
+        if (img.dataset.bgImgSaved === '1' || savedImgKeys.has(src) || inFlightImgKeys.has(src)) return;
+
+        inFlightImgKeys.add(src);
+        try {
+            const dataUrl = src.startsWith('data:image/')
+                ? src
+                : await origFetch(src).then(r => r.blob()).then(readBlobAsDataUrl);
+            if (!dataUrl.startsWith('data:image/')) return;
+
+            const promptWrap = img.closest('.st-scene-trigger-inline-wrap') || wrap;
+            const prompt = String(promptWrap?.dataset?.prompt || img.alt || '');
+            const ctx = getCtx();
+            const ch = ctx?.characters?.[ctx.characterId];
+            const characterName = String(ctx?.name2 || ch?.name || '');
+            const chatId = String(ctx?.getCurrentChatId?.() || '');
+            const headers = typeof ctx?.getRequestHeaders === 'function'
+                ? ctx.getRequestHeaders()
+                : { 'Content-Type': 'application/json' };
+
+            const res = await origFetch(SAVE_IMAGE_URL, {
+                method: 'POST',
+                headers,
+                credentials: 'same-origin',
+                body: JSON.stringify({ dataUrl, prompt, characterName, chatId }),
+            });
+            if (!res.ok) return;
+            const payload = await res.json().catch(() => null);
+            if (payload?.ok) {
+                img.dataset.bgImgSaved = '1';
+                savedImgKeys.add(src);
+            }
+        } catch (err) {
+            console.warn('[bg-gen] auto-save RBQ image skipped:', err);
+        } finally {
+            inFlightImgKeys.delete(src);
+        }
+    }
+
+    function scanRbqImages(root) {
+        if (!root || typeof root.querySelectorAll !== 'function') return;
+        root.querySelectorAll('.st-scene-trigger-inline-wrap img, .st-scene-trigger-inline-image-link img').forEach(img => {
+            saveImgElement(img);
+        });
+    }
+
+    function installRbqImageAutoSaver() {
+        const chatEl = document.getElementById('chat');
+        if (!chatEl) return;
+        scanRbqImages(chatEl);
+        if (chatEl.dataset.bgImgObserver === '1') return;
+        chatEl.dataset.bgImgObserver = '1';
+
+        const observer = new MutationObserver((mutations) => {
+            for (const m of mutations) {
+                if (m.type === 'attributes' && m.target instanceof HTMLImageElement) {
+                    saveImgElement(m.target);
+                } else if (m.type === 'childList') {
+                    for (const node of m.addedNodes) {
+                        if (node instanceof HTMLImageElement) {
+                            saveImgElement(node);
+                        } else if (node instanceof Element) {
+                            node.querySelectorAll?.('img').forEach(img => saveImgElement(img));
+                        }
+                    }
+                }
+            }
+        });
+        observer.observe(chatEl, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['src'],
+        });
     }
 
     applyRenderAccelStyle();
