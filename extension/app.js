@@ -66,6 +66,12 @@
             '    content-visibility: auto;',
             '    contain-intrinsic-size: auto 260px;',
             '}',
+            '#chat .mes, #chat .mes_text {',
+            '    will-change: auto !important;',
+            '    transform: none !important;',
+            '    -webkit-backdrop-filter: none !important;',
+            '    backdrop-filter: none !important;',
+            '}',
         ].join('\n');
         (document.head || document.documentElement).appendChild(style);
     }
