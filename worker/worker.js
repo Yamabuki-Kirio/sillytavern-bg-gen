@@ -11,6 +11,7 @@ const ST_URL = (process.env.ST_URL || 'http://127.0.0.1:8123').replace(/\/+$/, '
 const ST_CONFIG_PATH = process.env.ST_CONFIG_PATH || '/opt/sillytavern/config/config.yaml';
 const ST_DATA_DIR = process.env.ST_DATA_DIR || '/opt/sillytavern/data/default-user';
 const CHROME_PATH = process.env.CHROME_PATH || '/usr/bin/google-chrome';
+const IDLE_TIMEOUT_MS = Number(process.env.BG_IDLE_TIMEOUT_MS || 5 * 60 * 1000);
 
 const jobs = new Map();
 const jobQueue = [];
@@ -22,6 +23,30 @@ let page = null;
 let browserReady = false;
 let initPromise = null;
 let lastPageLoadedAt = 0;
+let idleTimer = null;
+
+function cancelIdleShutdown() {
+    if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+    }
+}
+
+function scheduleIdleShutdown() {
+    cancelIdleShutdown();
+    if (!browser && !page) return;
+    if (IDLE_TIMEOUT_MS <= 0) return;
+    idleTimer = setTimeout(async () => {
+        idleTimer = null;
+        if (processingQueue || jobQueue.length > 0 || initPromise) {
+            scheduleIdleShutdown();
+            return;
+        }
+        console.info('[bg-worker] Idle timeout reached; closing headless Chrome to save CPU/RAM');
+        await closeBrowserQuietly();
+    }, IDLE_TIMEOUT_MS);
+    idleTimer.unref?.();
+}
 
 function getLatestConfigMtime() {
     let maxMtime = 0;
@@ -107,6 +132,7 @@ async function closeBrowserQuietly() {
 }
 
 async function ensureReadyPage(forceReload = false) {
+    cancelIdleShutdown();
     if (browserReady && page && !page.isClosed() && !forceReload) {
         try {
             const ok = await page.evaluate(() => (
@@ -136,6 +162,13 @@ async function ensureReadyPage(forceReload = false) {
                         '--disable-setuid-sandbox',
                         '--disable-dev-shm-usage',
                         '--disable-gpu',
+                        '--disable-software-rasterizer',
+                        '--disable-gpu-compositing',
+                        '--disable-webgl',
+                        '--disable-webgl2',
+                        '--disable-accelerated-2d-canvas',
+                        '--disable-extensions',
+                        '--renderer-process-limit=2',
                         '--no-first-run',
                         '--no-default-browser-check',
                         '--mute-audio',
@@ -157,7 +190,17 @@ async function ensureReadyPage(forceReload = false) {
 
                 page = await context.newPage();
 
-                await page.route('**/ai/generate-image*', route => route.abort());
+                await page.route('**/*', route => {
+                    const req = route.request();
+                    if (req.url().includes('/ai/generate-image')) {
+                        return route.abort();
+                    }
+                    const rType = req.resourceType();
+                    if (rType === 'image' || rType === 'media' || rType === 'font') {
+                        return route.abort();
+                    }
+                    return route.continue();
+                });
 
                 page.on('dialog', async dialog => {
                     try {
@@ -354,7 +397,6 @@ async function runHostedJob(job) {
 
         if (/closed|crash|crashed|target|context/i.test(job.error)) {
             await closeBrowserQuietly();
-            ensureReadyPage(false).catch(() => {});
         }
     }
 }
@@ -362,13 +404,16 @@ async function runHostedJob(job) {
 async function processQueue() {
     if (processingQueue) return;
     processingQueue = true;
+    cancelIdleShutdown();
     try {
         while (jobQueue.length > 0) {
+            cancelIdleShutdown();
             const job = jobQueue.shift();
             if (job) await runHostedJob(job);
         }
     } finally {
         processingQueue = false;
+        scheduleIdleShutdown();
     }
 }
 
@@ -479,15 +524,13 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, BIND_HOST, () => {
-    console.info(`[bg-worker] Listening on ${BIND_HOST}:${PORT} (local & docker bridge only)`);
-    ensureReadyPage(false).catch(err => {
-        console.error('[bg-worker] Initial warmup failed (will retry on demand):', err?.message || err);
-    });
+    console.info(`[bg-worker] Listening on ${BIND_HOST}:${PORT} (on-demand headless mode, idle sleep=${Math.round(IDLE_TIMEOUT_MS / 1000)}s)`);
 });
 
 for (const sig of ['SIGINT', 'SIGTERM']) {
     process.on(sig, async () => {
         console.info(`[bg-worker] Received ${sig}, shutting down...`);
+        cancelIdleShutdown();
         await closeBrowserQuietly();
         server.close(() => process.exit(0));
     });
