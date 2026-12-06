@@ -369,6 +369,7 @@
         if (!textarea) return;
         const text = String(textarea.value || '');
         if (!text.trim() || hasPendingAttachment()) return;
+        if (text.trimStart().startsWith('/')) return;
 
         const ch = ctx.characters?.[ctx.characterId];
         const chatId = ctx.getCurrentChatId?.();
