@@ -132,3 +132,9 @@ location ^~ /scripts/extensions/third-party/bg-gen/ {
 - **内存占用**：`sillytavern-bg-worker` 进程组（含 Node.js 调度进程与常驻无头 Chrome 单标签页）在空载启动时约 **350–450 MB**；载入完整前端扩展并于连续后台生成期间，实测占用约 **750–800 MB**。
 - **CPU 开销**：无任务待机时 CPU 接近 **0%**；仅在收到发送指令、触发页面渲染与向量检索拼装上下文期间短暂上升，模型流式生成阶段主要由远端 LLM API 耗时决定，本机 CPU 压力较低。
 - **配置建议**：建议宿主机留有至少 **1.5–2 GB 以上可用内存**（或在内存较小机器上开启适量 Swap），即可确保无头 Worker、SillyTavern 主进程与常见伴随服务长期稳定运行。
+
+## 许可证
+
+[MIT + NO CLAUDE（MITNC-1.0）](LICENSE)
+
+本许可仅适用于 Yamabuki-Kirio 有权授权的原创代码。第三方代码、素材、模型及其他贡献者的内容仍按各自原有条款处理。
